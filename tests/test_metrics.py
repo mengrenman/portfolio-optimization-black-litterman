@@ -106,14 +106,51 @@ def test_sortino_ratio_is_nan_when_all_returns_positive() -> None:
     assert np.isnan(result), f"Expected NaN, got {result}"
 
 
+def test_sortino_ratio_is_nan_when_no_period_is_below_zero() -> None:
+    """A zero return sits at the target, not below it, so it is not downside."""
+    returns = pd.Series([0.01, 0.0, 0.03, 0.0, 0.02])
+    assert np.isnan(sortino_ratio(returns, periods_per_year=12))
+
+
 def test_sortino_ratio_empty_series() -> None:
     assert np.isnan(sortino_ratio(pd.Series([], dtype=float), 12))
 
 
-def test_sortino_ratio_with_downside() -> None:
+def test_sortino_ratio_matches_standard_downside_deviation() -> None:
+    """Downside deviation is sqrt(mean(min(r, 0)^2)) over every period."""
     returns = pd.Series([0.02, -0.05, 0.01, -0.02, 0.03])
+    ann_ret = (1.02 * 0.95 * 1.01 * 0.98 * 1.03) ** (12 / 5) - 1.0
+    # Gains enter as zero, and the mean divides by all five periods, not the two losses.
+    downside_dev = np.sqrt((0.05**2 + 0.02**2) / 5) * np.sqrt(12)
     result = sortino_ratio(returns, periods_per_year=12)
-    assert np.isfinite(result)
+    assert np.isclose(result, ann_ret / downside_dev)
+
+
+@pytest.mark.parametrize("loss", [-0.01, -0.20])
+def test_sortino_ratio_identical_losses_are_penalized(loss: float) -> None:
+    """Identical losses have no dispersion but still carry downside deviation."""
+    returns = pd.Series([0.30, loss] * 3)
+    ann_ret = ((1.30 * (1.0 + loss)) ** 3) ** (12 / 6) - 1.0
+    downside_dev = np.sqrt(3 * loss**2 / 6) * np.sqrt(12)
+    result = sortino_ratio(returns, periods_per_year=12)
+    assert np.isclose(result, ann_ret / downside_dev)
+
+
+def test_sortino_ratio_single_losing_period_is_finite() -> None:
+    returns = pd.Series([0.02, 0.01, -0.04, 0.03, 0.02])
+    ann_ret = (1.02 * 1.01 * 0.96 * 1.03 * 1.02) ** (12 / 5) - 1.0
+    downside_dev = np.sqrt(0.04**2 / 5) * np.sqrt(12)
+    result = sortino_ratio(returns, periods_per_year=12)
+    assert np.isclose(result, ann_ret / downside_dev)
+
+
+def test_sortino_ratio_risk_free_rate_enters_numerator_only() -> None:
+    """The downside target stays at zero when a risk-free rate is passed."""
+    returns = pd.Series([0.02, -0.05, 0.01, -0.02, 0.03])
+    ann_ret = (1.02 * 0.95 * 1.01 * 0.98 * 1.03) ** (12 / 5) - 1.0
+    downside_dev = np.sqrt((0.05**2 + 0.02**2) / 5) * np.sqrt(12)
+    result = sortino_ratio(returns, periods_per_year=12, risk_free_rate=0.04)
+    assert np.isclose(result, (ann_ret - 0.04) / downside_dev)
 
 
 # ---------------------------------------------------------------------------
@@ -660,8 +697,8 @@ def test_summarize_strategy_risk_free_none_matches_direct_metric_calls() -> None
 
 
 def test_summarize_strategy_with_constant_risk_free_matches_manual_formula() -> None:
-    # Two downside observations so the Sortino denominator is finite (not NaN),
-    # letting this test actually exercise the risk-free-adjusted numerator.
+    # Two losing periods give Sortino a non-zero downside deviation, so this
+    # test exercises the risk-free-adjusted numerator there too.
     returns = pd.Series([0.02, -0.01, -0.02, 0.03, 0.01], index=MONTHLY_DATES)
     risk_free = pd.Series(0.001, index=MONTHLY_DATES)
 
@@ -673,8 +710,9 @@ def test_summarize_strategy_with_constant_risk_free_matches_manual_formula() -> 
     ann_vol = annualized_volatility(returns, 12)
     assert summary_rf["sharpe"] == pytest.approx((ann_ret - rf_annual) / ann_vol)
 
-    downside_vol = returns[returns < 0].std(ddof=1) * np.sqrt(12)
-    assert summary_rf["sortino"] == pytest.approx((ann_ret - rf_annual) / downside_vol)
+    # Downside deviation over all five periods, with gains entering as zero.
+    downside_dev = np.sqrt((0.01**2 + 0.02**2) / 5) * np.sqrt(12)
+    assert summary_rf["sortino"] == pytest.approx((ann_ret - rf_annual) / downside_dev)
 
     # The other five metrics must be identical with and without risk_free.
     for key in ["annual_return", "annual_volatility", "max_drawdown", "hhi", "avg_turnover"]:

@@ -68,7 +68,7 @@ portfolio-optimization-black-litterman/
     data/                    # Disclosure, price and factor loaders
     models/                  # BL posterior, pick-matrix views, mean-variance logic
     pipeline.py              # End-to-end experiment runner
-  tests/                     # Unit + integration tests (232 tests)
+  tests/                     # Unit + integration tests (237 tests)
 ```
 
 ## Input Data Schemas
@@ -820,13 +820,23 @@ DJT until the 2022-04-29 rebalance, the first with a complete lookback window.
   strategy and SPY except Trump's disclosed book, where it is 0.41 against 0.03 because an
   arithmetic mean carries no volatility drag at 147% volatility; almost all of that book's
   arithmetic return comes from two days (see [Factor attribution](#factor-attribution)).
-  The denominators are unchanged: the volatility of raw returns, and for Sortino the spread of
-  returns below zero, not below the T-bill rate. Sortino's hurdle and its downside threshold are
-  therefore different targets where the textbook ratio uses one; moving the threshold to the
-  T-bill rate adds 2 to 25 days to each strategy's downside set and changes no Sortino ratio here
-  by more than 0.01.
-- Sortino returns NaN rather than infinity when a series has no negative returns, which keeps
-  CSV output well defined.
+  The risk-free rate enters neither denominator: Sharpe divides by the volatility of raw returns,
+  and Sortino by the downside deviation below zero, not below the T-bill rate.
+- Sortino's denominator is the **downside deviation**,
+  `sqrt(mean(min(r_t, 0)^2)) * sqrt(periods_per_year)`. The mean runs over every period, with
+  gains counted as zero, so it measures how large the losses are rather than how much they
+  vary. Its target is zero while the numerator's hurdle is the T-bill rate, so the two are
+  different targets where the textbook ratio uses one. Moving the target to the T-bill rate would
+  add 2 to 25 days to each strategy's downside set and lower no Sortino ratio here by more than
+  0.01.
+- Sortino returns NaN rather than infinity when no period falls below zero, which keeps CSV
+  output well defined.
+- Earlier versions divided by the sample standard deviation of the negative returns alone,
+  which measured the spread of losses rather than their size. Identical losing days gave a
+  denominator of zero or rounding noise, and a single losing day gave NaN. On the bundled data
+  the current definition raises every Sortino by 9 to 26 percent on the same returns, without
+  changing the ordering within any case study, so a `summary.csv` written before the change is
+  not comparable.
 - HHI is the sum of squared weights, averaged over rebalances. `1/n` is equal weight, `1.0`
   is a single position.
 - Turnover is half the sum of absolute weight changes between consecutive rebalances,
@@ -1110,7 +1120,7 @@ these outputs and the report template are **not** tracked by git, while `data/` 
 ## Development
 
 ```bash
-pytest -q                       # 232 tests, about 5 seconds
+pytest -q                       # 237 tests, about 5 seconds
 ruff check src tests scripts    # linting
 python scripts/make_figures.py  # regenerate docs/figures/ (needs matplotlib)
 python scripts/performance_tables.py  # regenerate the Sharpe-bearing README tables
@@ -1133,7 +1143,7 @@ broken by refreshing the price data.
 | `tests/test_data_loaders.py` | 15 | Disclosure and price loading, cleaning, return matrix |
 | `tests/test_factor_wiring.py` | 3 | `data.factors_dir` config parsing, and config to loader to pipeline to attribution table on synthetic data (this file does not run the scripts) |
 | `tests/test_factors_data.py` | 22 | Fama-French CSV loading, validation, and the derived risk-free rate |
-| `tests/test_metrics.py` | 47 | Frequency inference, every performance metric, the annualized risk-free rate and its frequency guard, and compounding the daily rate over a price calendar, including the extension cap |
+| `tests/test_metrics.py` | 52 | Frequency inference, every performance metric, the annualized risk-free rate and its frequency guard, and compounding the daily rate over a price calendar, including the extension cap |
 | `tests/test_performance_tables.py` | 4 | `performance_tables.py`: the SPY row's risk-free charge, the charge at monthly frequency, `--zero-rf` against a config without factor data, and the shared-window check |
 | `tests/test_pipeline_smoke.py` | 12 | End-to-end runs, config error paths, the risk-free rate with and without factor data, and converting only the charged window |
 | `tests/test_run_case_study_script.py` | 4 | `run_case_study.py` end to end: `metadata.csv` rows and the `risk_free_rate` written, with and without factor data, factor attribution skipped for monthly prices, and any other attribution error still failing the run |
@@ -1147,3 +1157,4 @@ auto-fixable with `--fix`. None touch model logic.
 ## Current Status and Next Steps
 - Add transaction-cost and slippage assumptions to the backtest engine.
 - Add automated figure export from notebooks to `reports/output/figures/`.
+- Decide whether the Sortino downside target should move from zero to the risk-free rate.

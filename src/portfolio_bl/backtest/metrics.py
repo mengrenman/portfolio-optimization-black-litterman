@@ -412,14 +412,21 @@ def sortino_ratio(
     The numerator is the geometric annualized return (see
     :func:`annualized_return`) minus the geometric annualized risk-free rate
     over the same dates (see :func:`annualized_risk_free`), exactly as in
-    :func:`sharpe_ratio`. The denominator is unchanged: downside deviation
-    computed from returns below zero -- that threshold stays at zero, not
-    the risk-free rate, unlike the numerator.
+    :func:`sharpe_ratio`. The denominator is the annualized downside
+    deviation with a target of zero,
+    ``sqrt(mean(min(r_t, 0)^2)) * sqrt(periods_per_year)``, where the mean
+    runs over every period and gains enter as zero. It therefore measures how
+    large the losses are, not how much they vary: a series whose losing
+    periods are all identical still has positive downside deviation.
 
-    Unlike the Sharpe ratio, Sortino penalizes only downside volatility
-    (returns below zero). Returns NaN — rather than +Inf — when no negative
-    returns exist. This edge case is common in short bull-market windows and
-    returning NaN keeps downstream comparisons and CSV outputs well-defined.
+    The target stays at zero whatever ``risk_free_rate`` is. The rate is
+    subtracted from the annualized return but does not move the threshold
+    that defines a loss.
+
+    Returns NaN — rather than +Inf — when no period falls below zero, since
+    the downside deviation is then zero. This edge case is common in short
+    bull-market windows and returning NaN keeps downstream comparisons and
+    CSV outputs well-defined.
 
     Args:
         returns: Period return series.
@@ -429,22 +436,20 @@ def sortino_ratio(
             0.0 (no risk-free adjustment).
 
     Returns:
-        Sortino ratio, or NaN if the series is empty, has no downside returns,
-        or if downside volatility is not finite.
+        Sortino ratio, or NaN if the series is empty, no period falls below
+        zero, or the downside deviation is not finite.
     """
     if returns.empty:
         return float("nan")
 
-    downside = returns[returns < 0]
-    if downside.empty:
-        return float("nan")
-
-    downside_vol = downside.std(ddof=1) * np.sqrt(periods_per_year)
-    if not np.isfinite(downside_vol) or downside_vol <= 0:
+    shortfall = returns.clip(upper=0.0)
+    downside_dev = float(np.sqrt((shortfall**2).mean()) * np.sqrt(periods_per_year))
+    # Zero exactly when no period falls below the target.
+    if not np.isfinite(downside_dev) or downside_dev <= 0:
         return float("nan")
 
     ann_ret = annualized_return(returns, periods_per_year)
-    return float((ann_ret - risk_free_rate) / downside_vol)
+    return float((ann_ret - risk_free_rate) / downside_dev)
 
 
 def max_drawdown(returns: pd.Series) -> float:
